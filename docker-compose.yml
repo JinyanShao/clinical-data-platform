@@ -10,7 +10,7 @@ services:
       POSTGRES_USER: clinical
       POSTGRES_PASSWORD: clinical
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U clinical -d clinical_data_platform"]
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -33,20 +33,21 @@ services:
   migrate:
     build: .
     command: alembic upgrade head
-    environment: &app-environment
+    environment:
       DATABASE_URL: postgresql+psycopg://clinical:clinical@postgres:5432/clinical_data_platform
-      REDIS_URL: redis://redis:6379/0
-      ENVIRONMENT: development
-      # The published demo token is opt-in and refused outside development.
-      # Production deployments set ADMIN_API_KEY to a generated secret instead.
-      ENABLE_DEMO_ADMIN_TOKEN: "true"
     depends_on:
       postgres:
         condition: service_healthy
 
   api:
     build: .
-    environment: *app-environment
+    environment: &app-environment
+      DATABASE_URL: postgresql+psycopg://clinical:clinical@postgres:5432/clinical_data_platform
+      REDIS_URL: redis://redis:6379/0
+      ENVIRONMENT: development
+      # The published demo token is opt-in and refused outside development.
+      # Non-development deployments require OIDC and disable this flag.
+      ENABLE_DEMO_ADMIN_TOKEN: "true"
     ports:
       - "${API_PORT:-8000}:8000"
     depends_on:
