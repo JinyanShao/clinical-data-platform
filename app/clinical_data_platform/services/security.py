@@ -20,10 +20,12 @@ from clinical_data_platform.models import (
     User,
 )
 
-#: Roles that read across every study by design. Documented in
-#: ``docs/security.md``: auditors exist to inspect imports and provenance
-#: platform-wide, so study scoping does not apply to them.
-GLOBAL_READ_ROLES = frozenset({"admin", "auditor"})
+#: Roles allowed to inspect provenance across every study via
+#: ``GET /api/v1/provenance/{resource_type}/{resource_id}``. Direct clinical
+#: resource queries (patients, encounters, observations, studies) remain
+#: restricted to ``admin`` and study-scoped ``researcher`` principals.
+PROVENANCE_GLOBAL_READ_ROLES = frozenset({"admin", "auditor"})
+GLOBAL_READ_ROLES = PROVENANCE_GLOBAL_READ_ROLES
 
 
 class UserService:
@@ -97,7 +99,7 @@ class StudyAccessService:
     def require_study(self, principal: Principal, study_id: UUID) -> None:
         if principal.role == "admin":
             return
-        if principal.id is None or not self.session.scalar(
+        if principal.role != "researcher" or principal.id is None or not self.session.scalar(
             sa.select(StudyAccess.id).where(
                 StudyAccess.user_id == principal.id,
                 StudyAccess.study_id == study_id,
@@ -114,7 +116,7 @@ class StudyAccessService:
         """
         if principal.role == "admin":
             return
-        if principal.id is None or not self.session.scalar(
+        if principal.role != "researcher" or principal.id is None or not self.session.scalar(
             sa.select(ResearchSubject.id)
             .join(StudyAccess, StudyAccess.study_id == ResearchSubject.study_id)
             .where(
@@ -126,7 +128,7 @@ class StudyAccessService:
 
     def require_resource(self, principal: Principal, resource_type: str, resource_id: UUID) -> None:
         """Authorise access to any provenance-bearing resource."""
-        if principal.role in GLOBAL_READ_ROLES:
+        if principal.role in PROVENANCE_GLOBAL_READ_ROLES:
             return
         if resource_type == "research_study":
             self.require_study(principal, resource_id)
@@ -149,8 +151,12 @@ class StudyAccessService:
         raise NotFoundError("unknown resource type")
 
     def list_patients(self, principal: Principal, limit: int, offset: int) -> list[Patient]:
+        if principal.role not in {"admin", "researcher"}:
+            return []
         statement = sa.select(Patient)
         if principal.role != "admin":
+            if principal.id is None:
+                return []
             statement = (
                 statement.join(ResearchSubject)
                 .join(StudyAccess, StudyAccess.study_id == ResearchSubject.study_id)
@@ -161,8 +167,12 @@ class StudyAccessService:
         return list(self.session.scalars(statement))
 
     def list_encounters(self, principal: Principal, limit: int, offset: int) -> list[Encounter]:
+        if principal.role not in {"admin", "researcher"}:
+            return []
         statement = sa.select(Encounter)
         if principal.role != "admin":
+            if principal.id is None:
+                return []
             statement = (
                 statement.join(ResearchSubject, ResearchSubject.patient_id == Encounter.patient_id)
                 .join(StudyAccess, StudyAccess.study_id == ResearchSubject.study_id)
@@ -173,8 +183,12 @@ class StudyAccessService:
         return list(self.session.scalars(statement))
 
     def list_observations(self, principal: Principal, limit: int, offset: int) -> list[Observation]:
+        if principal.role not in {"admin", "researcher"}:
+            return []
         statement = sa.select(Observation)
         if principal.role != "admin":
+            if principal.id is None:
+                return []
             statement = (
                 statement.join(ResearchSubject, ResearchSubject.patient_id == Observation.patient_id)
                 .join(StudyAccess, StudyAccess.study_id == ResearchSubject.study_id)
@@ -185,8 +199,12 @@ class StudyAccessService:
         return list(self.session.scalars(statement))
 
     def list_studies(self, principal: Principal, limit: int, offset: int) -> list[ResearchStudy]:
+        if principal.role not in {"admin", "researcher"}:
+            return []
         statement = sa.select(ResearchStudy)
         if principal.role != "admin":
+            if principal.id is None:
+                return []
             statement = (
                 statement.join(StudyAccess)
                 .where(StudyAccess.user_id == principal.id)

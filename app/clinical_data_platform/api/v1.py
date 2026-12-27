@@ -60,6 +60,10 @@ router = APIRouter(
     },
 )
 
+# Endpoint authorization groups built on the three identity roles
+# (admin, researcher, auditor). "clinical_reader" is a route policy group,
+# not a fourth role, and mirrors the PostgreSQL RLS SELECT policies on
+# patients, encounters, observations, and research_studies.
 admin = require_roles("admin")
 clinical_reader = require_roles("admin", "researcher")
 audit_reader = require_roles("admin", "auditor")
