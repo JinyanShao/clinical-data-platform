@@ -28,6 +28,7 @@ else:
 # integration suite, which declares TEST_DATABASE_URL, is allowed to keep it.
 if not os.getenv("TEST_DATABASE_URL"):
     os.environ.pop("DATABASE_URL", None)
+    os.environ.pop("MIGRATION_DATABASE_URL", None)
 
 
 def pytest_addoption(parser) -> None:

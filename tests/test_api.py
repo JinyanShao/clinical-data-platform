@@ -988,3 +988,84 @@ def test_study_exposes_the_namespace_its_imports_will_use(client: TestClient) ->
 
     patient = _patient(client, "pre-created", study["subject_namespace"])
     assert patient["source_namespace"] == study["subject_namespace"]
+
+
+# ----------------------------------------------------------------------
+# Authorization consistency across roles and route groups
+# ----------------------------------------------------------------------
+
+
+def test_auditor_is_denied_all_clinical_endpoints_and_service_reads_even_with_stale_grant(
+    client: TestClient,
+) -> None:
+    """Auditor may read import reports, provenance, and audit logs, never clinical endpoints."""
+    from clinical_data_platform.exceptions import ForbiddenError
+    from clinical_data_platform.services.security import StudyAccessService
+
+    study = _study(client, "Auditor Boundary Study")
+    job = _upload_csv_to(client, _csv([_clinical_row(950)]), study_id=study["id"]).json()
+    patient = client.get("/api/v1/patients").json()[0]
+    encounter = client.get("/api/v1/encounters").json()[0]
+    observation = client.get("/api/v1/observations").json()[0]
+
+    auditor_user = _user(client, "auditor-with-stale-grant", role="auditor")
+    # Simulate a stale StudyAccess row left behind after a role change.
+    client.post(f"/api/v1/research-studies/{study['id']}/access/{auditor_user['id']}")
+
+    _actor("auditor", auditor_user["id"], "auditor-with-stale-grant")
+    for path in (
+        "/api/v1/patients",
+        f"/api/v1/patients/{patient['id']}",
+        "/api/v1/encounters",
+        f"/api/v1/encounters/{encounter['id']}",
+        "/api/v1/observations",
+        f"/api/v1/observations/{observation['id']}",
+        "/api/v1/research-studies",
+        f"/api/v1/research-studies/{study['id']}",
+    ):
+        assert client.get(path).status_code == 403, f"expected 403 for auditor on {path}"
+
+    for path in (
+        "/api/v1/import-jobs",
+        f"/api/v1/import-jobs/{job['id']}",
+        f"/api/v1/import-jobs/{job['id']}/errors",
+        f"/api/v1/import-jobs/{job['id']}/source-records",
+        f"/api/v1/provenance/patient/{patient['id']}",
+        "/api/v1/audit-logs",
+    ):
+        assert client.get(path).status_code == 200, f"expected 200 for auditor on {path}"
+
+    session = _test_session(client)
+    try:
+        access = StudyAccessService(session)
+        auditor_principal = Principal(UUID(auditor_user["id"]), "auditor-with-stale-grant", "auditor")
+        assert access.list_patients(auditor_principal, 100, 0) == []
+        assert access.list_encounters(auditor_principal, 100, 0) == []
+        assert access.list_observations(auditor_principal, 100, 0) == []
+        assert access.list_studies(auditor_principal, 100, 0) == []
+        with pytest.raises(ForbiddenError):
+            access.require_patient(auditor_principal, UUID(patient["id"]))
+        with pytest.raises(ForbiddenError):
+            access.require_study(auditor_principal, UUID(study["id"]))
+        # Legitimate cross-study provenance authorization remains intact.
+        access.require_resource(auditor_principal, "patient", UUID(patient["id"]))
+    finally:
+        session.close()
+
+
+def test_researcher_is_denied_audit_and_import_job_endpoints(client: TestClient) -> None:
+    study = _study(client, "Researcher Boundary Study")
+    job = _upload_csv_to(client, _csv([_clinical_row(951)]), study_id=study["id"]).json()
+    researcher = _user(client, "boundary-researcher", role="researcher")
+    client.post(f"/api/v1/research-studies/{study['id']}/access/{researcher['id']}")
+
+    _actor("researcher", researcher["id"], "boundary-researcher")
+    for path in (
+        "/api/v1/import-jobs",
+        f"/api/v1/import-jobs/{job['id']}",
+        f"/api/v1/import-jobs/{job['id']}/errors",
+        f"/api/v1/import-jobs/{job['id']}/source-records",
+        "/api/v1/audit-logs",
+    ):
+        assert client.get(path).status_code == 403, f"expected 403 for researcher on {path}"
+

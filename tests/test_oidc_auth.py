@@ -22,11 +22,11 @@ def session():
         yield value
 
 
-def _token(private_key, *, roles: list[str]) -> str:
+def _token(private_key, *, roles: list[str], sub: str = "keycloak-user-123", username: str = "alice") -> str:
     return jwt.encode(
         {
-            "sub": "keycloak-user-123",
-            "preferred_username": "alice",
+            "sub": sub,
+            "preferred_username": username,
             "iss": "https://keycloak.example/realms/clinical",
             "aud": "clinical-data-platform-api",
             "iat": 1_700_000_000,
@@ -64,6 +64,16 @@ def test_oidc_jwks_validation_provisions_a_stable_subject(session: Session, monk
     assert principal.role == "researcher"
     assert principal.id is not None
 
+    # Subsequent login for the same OIDC subject updates mutable username and role
+    # in place without creating a second local user row.
+    updated = auth._oidc_principal(
+        _token(private_key, roles=["auditor"], username="alice.renamed"),
+        session,
+    )
+    assert updated.id == principal.id
+    assert updated.username == "alice.renamed"
+    assert updated.role == "auditor"
+
 
 def test_oidc_rejects_tokens_without_exactly_one_application_role(session: Session, monkeypatch) -> None:
     private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -86,3 +96,5 @@ def test_oidc_rejects_tokens_without_exactly_one_application_role(session: Sessi
 
     with pytest.raises(HTTPException, match="exactly one"):
         auth._oidc_principal(_token(private_key, roles=["admin", "researcher"]), session)
+    with pytest.raises(HTTPException, match="exactly one"):
+        auth._oidc_principal(_token(private_key, roles=[]), session)

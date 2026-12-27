@@ -62,7 +62,9 @@ jobs:
           --health-retries 10
     env:
       DATABASE_URL: postgresql+psycopg://clinical:clinical@localhost:5432/clinical_data_platform
+      MIGRATION_DATABASE_URL: postgresql+psycopg://clinical:clinical@localhost:5432/clinical_data_platform
       TEST_DATABASE_URL: postgresql+psycopg://clinical:clinical@localhost:5432/clinical_data_platform
+      TEST_RUNTIME_DATABASE_URL: postgresql+psycopg://clinical_app:clinical_app@localhost:5432/clinical_data_platform
       REDIS_URL: redis://localhost:6379/0
       TEST_REDIS_URL: redis://localhost:6379/0
     steps:
@@ -80,9 +82,10 @@ jobs:
         run: |
           alembic downgrade base
           alembic upgrade head
-      - name: Integration tests with a real Celery worker
+      - name: Integration tests with a real Celery worker (clinical_app runtime role)
         run: |
-          celery -A clinical_data_platform.celery_app:celery_app worker --loglevel=WARNING --concurrency=1 > /tmp/celery.log 2>&1 &
+          python -c "import os, psycopg; conn = psycopg.connect(os.environ['MIGRATION_DATABASE_URL'].replace('+psycopg', '')); conn.autocommit = True; conn.execute(\"ALTER ROLE clinical_app LOGIN PASSWORD 'clinical_app'\"); conn.close()"
+          DATABASE_URL="${TEST_RUNTIME_DATABASE_URL}" celery -A clinical_data_platform.celery_app:celery_app worker --loglevel=WARNING --concurrency=1 > /tmp/celery.log 2>&1 &
           worker_pid=$!
           trap 'cat /tmp/celery.log; kill $worker_pid || true' EXIT
           pytest -q -m integration
@@ -91,6 +94,45 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Validate Compose configurations
+        run: |
+          docker compose -f docker-compose.yml config --quiet
+          POSTGRES_PASSWORD=ci-owner \
+            MIGRATION_DATABASE_URL=postgresql+psycopg://clinical:ci-owner@postgres:5432/clinical_data_platform \
+            DATABASE_URL=postgresql+psycopg://clinical_app:ci-runtime@postgres:5432/clinical_data_platform \
+            REDIS_URL=redis://redis:6379/0 \
+            OIDC_ISSUER_URL=https://keycloak.example/realms/clinical \
+            OIDC_AUDIENCE=clinical-data-platform-api \
+            docker compose -f docker-compose.yml -f compose.production.yml config --format json > /tmp/prod-compose.json
+          python3 - <<'PY'
+          import json
+          cfg = json.load(open("/tmp/prod-compose.json"))
+          services = cfg["services"]
+          assert not services["postgres"].get("ports"), services["postgres"].get("ports")
+          assert not services["redis"].get("ports"), services["redis"].get("ports")
+          assert services["migrate"]["environment"] == {
+              "DATABASE_URL": "postgresql+psycopg://clinical:ci-owner@postgres:5432/clinical_data_platform"
+          }
+          assert services["api"]["environment"]["DATABASE_URL"].startswith("postgresql+psycopg://clinical_app:")
+          assert services["worker"]["environment"]["DATABASE_URL"].startswith("postgresql+psycopg://clinical_app:")
+          assert services["api"]["environment"]["ENABLE_DEMO_ADMIN_TOKEN"] == "false"
+          api_ports = services["api"]["ports"]
+          assert len(api_ports) == 1 and api_ports[0].get("host_ip") == "127.0.0.1", api_ports
+          PY
+          KEYCLOAK_ADMIN_USERNAME=ci-admin \
+            KEYCLOAK_ADMIN_PASSWORD=ci-keycloak \
+            CLINICAL_APP_PASSWORD=ci-runtime \
+            docker compose -f docker-compose.yml -f compose.identity.yml config --format json > /tmp/identity-compose.json
+          python3 - <<'PY'
+          import json
+          cfg = json.load(open("/tmp/identity-compose.json"))
+          services = cfg["services"]
+          assert services["migrate"]["environment"]["DATABASE_URL"].startswith("postgresql+psycopg://clinical:")
+          assert services["api"]["environment"]["DATABASE_URL"].startswith("postgresql+psycopg://clinical_app:")
+          assert services["worker"]["environment"]["DATABASE_URL"].startswith("postgresql+psycopg://clinical_app:")
+          api_ports = services["api"]["ports"]
+          assert len(api_ports) == 1 and api_ports[0].get("host_ip") == "127.0.0.1", api_ports
+          PY
       - uses: docker/setup-buildx-action@v3
       - name: Build application image
         uses: docker/build-push-action@v6
