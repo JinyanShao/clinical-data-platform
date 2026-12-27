@@ -78,7 +78,7 @@ The HTTP request never performs parsing or domain persistence. The payload and j
 
 This boundary prevents CSV and FHIR imports from drifting into separate business implementations.
 
-## Study isolation
+## Authorization and database isolation
 
 ```mermaid
 erDiagram
@@ -90,7 +90,11 @@ erDiagram
     PATIENT ||--o{ OBSERVATION : has
 ```
 
-Researchers can query a Patient only when a StudyAccess grant and ResearchSubject enrollment connect that user to the patient. Encounter and Observation access follows the owning Patient. Admins bypass Study filtering; auditors cannot query clinical records.
+Authorization is enforced consistently across three layers:
+
+1. **API routes (`api/v1.py`)**: map the three identity roles (`admin`, `researcher`, `auditor`) onto four endpoint policy groups (`admin`, `clinical_reader` = `admin` + `researcher`, `audit_reader` = `admin` + `auditor`, `provenance_reader` = all three).
+2. **Service layer (`StudyAccessService`)**: restricts clinical resource reads and researcher provenance queries to studies connected by both `StudyAccess` and `ResearchSubject`; denies `auditor` direct clinical queries even if a stale `StudyAccess` row exists, while preserving platform-wide auditor access to imports, provenance, and audit logs.
+3. **PostgreSQL runtime role and RLS (`clinical_app`)**: migrations run as the table owner (`MIGRATION_DATABASE_URL`), while API and worker runtime connections use the non-owner `clinical_app` role (`DATABASE_URL`) with least-privilege table grants (including append-only `audit_logs` and no access to `alembic_version`) and forced transaction-local RLS policies mirroring the application role boundaries. See [Security](security.md) for the full permission matrix.
 
 ## Operational behavior
 
