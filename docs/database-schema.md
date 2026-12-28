@@ -26,7 +26,7 @@ Optional external identity unique per `source_namespace`, title, description, st
 
 ### users
 
-Unique username and API-key hash, role constrained to `admin`, `researcher`, or `auditor`, and creation timestamp. Plain API keys are never stored.
+Unique username, optional unique `oidc_subject` (stable Keycloak `sub` claim), unique API-key hash, role constrained to `admin`, `researcher`, or `auditor`, and creation timestamp. Plain API keys are never stored.
 
 ### study_access
 
@@ -60,6 +60,8 @@ Append-only provenance history. Stores ImportJob foreign key, resource type/id p
 
 Stores actor, action, resource type/id, optional before/after JSONB snapshots, and indexed timestamp. Timestamps are written with microsecond resolution from the application and listings order by `(timestamp, id)`, so pagination is deterministic even when entries collide on the timestamp. There is no endpoint that modifies audit entries.
 
-## Migration ownership
+## Migration ownership and runtime role
 
-Alembic is the only schema-change mechanism. Compose runs `alembic upgrade head` before the API or worker starts. CI runs `alembic check` against a freshly upgraded database to detect ORM/migration drift on both SQLite and PostgreSQL, and additionally verifies that migrations reverse cleanly (`downgrade base` then `upgrade head`) on PostgreSQL.
+Alembic is the only schema-change mechanism and reads `MIGRATION_DATABASE_URL` (falling back to `DATABASE_URL`) so migrations execute as the table owner while runtime API and worker processes connect as the non-owner `clinical_app` role. Migration `20261227_0007` grants least-privilege runtime table permissions to `clinical_app` (including append-only `SELECT, INSERT` on `audit_logs` and no privileges on `alembic_version`) and enforces forced PostgreSQL RLS across clinical, membership, import, provenance, and audit tables. See [Security](security.md) for the full table permission matrix.
+
+Compose runs `alembic upgrade head` before the API or worker starts. CI runs `alembic check` against a freshly upgraded database to detect ORM/migration drift on both SQLite and PostgreSQL, verifies that migrations reverse cleanly (`downgrade base` then `upgrade head`) on PostgreSQL, and runs integration tests (including a real Celery worker) using `clinical_app`.

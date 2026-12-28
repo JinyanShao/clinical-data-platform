@@ -68,15 +68,17 @@ Celery workers consume jobs through Redis. PostgreSQL stores domain records, job
 
 ## Security and isolation
 
-The development stack supports a local API-key bootstrap token. OIDC mode validates Keycloak access tokens locally against cached JWKS keys and requires exactly one application role: `admin`, `researcher`, or `auditor`.
+- **Implemented authentication:** Local development supports API keys (`AUTH_MODE=api_key`) with an opt-in bootstrap token. Non-development environments require `AUTH_MODE=oidc`, validating Keycloak JWTs locally against cached JWKS keys with exactly one realm role (`admin`, `researcher`, or `auditor`) and syncing users by immutable `sub`.
+- **Consistent authorization:** API routes group roles into `admin`, `clinical_reader` (`admin` + `researcher`), `audit_reader` (`admin` + `auditor`), and `provenance_reader` (all three). Researchers are study-scoped via `StudyAccess` and `ResearchSubject`; auditors read import reports, provenance, and audit logs platform-wide without write access and are denied direct clinical-table reads at the API, service, and PostgreSQL RLS layers.
+- **Database role separation:** Schema migrations run as the table owner (`MIGRATION_DATABASE_URL`), while runtime API and worker processes connect as the non-owner `clinical_app` role (`DATABASE_URL`) with least-privilege table grants (append-only `audit_logs`, no access to `alembic_version`) and forced transaction-local PostgreSQL RLS.
 
-Study access is enforced in the service layer for patient, encounter, observation, study, and provenance reads. PostgreSQL RLS is enabled for clinical records and studies; API and worker processes are intended to connect as the non-owner `clinical_app` role. The request principal is set as transaction-local RLS context after authentication. Structured logs include request IDs, and write/access changes are recorded in the audit log.
-
-RLS does not protect connections using a PostgreSQL superuser or table owner. See [deployment notes](docs/deployment.md) before using OIDC/RLS outside the local stack.
+RLS does not protect connections using a PostgreSQL superuser or table owner. See [Security](docs/security.md) for the complete permission matrix and [Deployment guide](docs/deployment.md) before configuring OIDC/RLS outside the local demo stack.
 
 ## Running locally
 
-Docker Compose is the shortest path:
+### Local development demo (`api_key` mode)
+
+Docker Compose is the shortest path for a synthetic local demo:
 
 ```bash
 docker compose up --build --wait
@@ -84,9 +86,15 @@ docker compose exec api python scripts/demo.py
 docker compose exec api python scripts/verify_demo.py
 ```
 
-Open [http://localhost:8000/docs](http://localhost:8000/docs). The default stack uses synthetic data and the development-only `demo-admin-token`. If port 8000 is occupied, use `API_PORT=8001` with the Compose commands.
+Open [http://localhost:8000/docs](http://localhost:8000/docs). The default stack uses synthetic data and the development-only `demo-admin-token`. If port `8000` is occupied, set `API_PORT=8001`.
 
-For the local Keycloak/OIDC and non-owner PostgreSQL configuration, follow [deployment notes](docs/deployment.md) and use `compose.identity.yml` with an ignored `.env.identity.local`.
+### Optional local Keycloak OIDC + `clinical_app` RLS stack
+
+Follow the step-by-step sequence in [Deployment guide](docs/deployment.md) to run `compose.identity.yml` with an ignored `.env.identity.local`, enable `LOGIN` on `clinical_app` after migrations, and bind both API and Keycloak to `127.0.0.1`.
+
+### Deployment prerequisites
+
+`compose.production.yml` and `.env.production.example` illustrate credential separation (`POSTGRES_USER` / `MIGRATION_DATABASE_URL` vs. runtime `clinical_app` `DATABASE_URL`) and loopback-only API binding, but real deployments still require operator-managed TLS termination, hardened Keycloak, secret management, encrypted backups, and monitoring.
 
 ## Testing
 
@@ -110,10 +118,10 @@ GitHub Actions runs linting, tests, migration checks, image builds, SBOM generat
 ## Current limitations
 
 - The importer supports `Patient`, `Encounter`, `Observation`, and `ResearchStudy`, not the full FHIR resource model or FHIR REST/search surface.
-- `fhir.resources` validates supported resource structure. The optional local HL7 Validator adapter is not a complete terminology service; production profile and terminology policy still need operator configuration.
-- Import payloads remain in PostgreSQL. Object storage, retention workflows, and malware scanning are not implemented.
-- OIDC and RLS are available, but the checked-in Compose stack remains a local development configuration. Production requires TLS, managed secrets, a Keycloak deployment, a non-owner runtime database role, backups, and operational monitoring.
-- There is no bulk export API, UI, or regulatory certification claim.
+- `fhir.resources` validates supported resource structure. The optional local HL7 Validator adapter is not a complete terminology service; profile and terminology policies remain operator responsibilities.
+- Import payloads are stored in PostgreSQL and read into memory on upload; object storage, streaming uploads, retention workflows, and malware scanning are not implemented.
+- OIDC, least-privilege `clinical_app` grants, and forced PostgreSQL RLS are implemented, but the checked-in Compose files remain reference/local configurations rather than a turnkey production deployment. Real environments require TLS, managed secrets, a hardened Keycloak deployment, backups, rate limiting, and operational monitoring.
+- There is no bulk export API, web UI, clinical adoption, or regulatory/medical certification claim.
 
 ## Repository structure
 

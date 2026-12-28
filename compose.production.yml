@@ -1,15 +1,25 @@
 # Production-oriented overlay. Use with docker-compose.yml and an operator-owned
 # .env file; never commit the populated .env file.
+#
+# Separates credentials by responsibility:
+# - postgres: database administration / bootstrap owner role
+# - migrate: schema migrations using MIGRATION_DATABASE_URL (table owner)
+# - api / worker: runtime access using DATABASE_URL (non-owner clinical_app role)
 services:
   postgres:
     ports: !reset []
     environment:
+      POSTGRES_DB: ${POSTGRES_DB:-clinical_data_platform}
+      POSTGRES_USER: ${POSTGRES_USER:-clinical}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
   redis:
     ports: !reset []
   migrate:
-    environment: &production-environment
-      ENVIRONMENT: production
+    environment: !override
+      DATABASE_URL: ${MIGRATION_DATABASE_URL:?set MIGRATION_DATABASE_URL}
+  api:
+    environment: &production-runtime-environment
+      ENVIRONMENT: ${ENVIRONMENT:-production}
       DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL}
       REDIS_URL: ${REDIS_URL:?set REDIS_URL}
       AUTH_MODE: ${AUTH_MODE:-oidc}
@@ -19,9 +29,7 @@ services:
       ENABLE_DEMO_ADMIN_TOKEN: "false"
       MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-10485760}
       FHIR_VALIDATOR_JAR: ${FHIR_VALIDATOR_JAR:-}
-  api:
-    environment: *production-environment
-    ports:
-      - "127.0.0.1:8000:8000"
+    ports: !override
+      - "127.0.0.1:${API_PORT:-8000}:8000"
   worker:
-    environment: *production-environment
+    environment: *production-runtime-environment

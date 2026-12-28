@@ -26,7 +26,11 @@ target_metadata = Base.metadata
 
 
 def get_url() -> str:
-    return os.getenv("DATABASE_URL", CONFIG.get_main_option("sqlalchemy.url"))
+    return (
+        os.getenv("MIGRATION_DATABASE_URL")
+        or os.getenv("DATABASE_URL")
+        or CONFIG.get_main_option("sqlalchemy.url")
+    )
 
 
 def run_migrations_offline() -> None:

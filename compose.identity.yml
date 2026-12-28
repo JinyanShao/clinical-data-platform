@@ -1,6 +1,10 @@
 # Local identity/RLS overlay. It deliberately reads secrets only from the
 # ignored .env.identity.local file; do not use this development Keycloak over a
 # public network or without TLS.
+#
+# Separates migration and runtime roles locally:
+# - migrate keeps the table-owner DATABASE_URL from docker-compose.yml
+# - api and worker connect as the non-owner clinical_app runtime role
 services:
   keycloak:
     image: quay.io/keycloak/keycloak:26.6.3
@@ -15,15 +19,20 @@ services:
       - keycloak_data:/opt/keycloak/data
 
   api:
-    environment: &identity-environment
+    environment: &identity-runtime-environment
       DATABASE_URL: postgresql+psycopg://clinical_app:${CLINICAL_APP_PASSWORD:?set CLINICAL_APP_PASSWORD}@postgres:5432/clinical_data_platform
       AUTH_MODE: oidc
       OIDC_ISSUER_URL: http://127.0.0.1:${KEYCLOAK_PORT:-8081}/realms/clinical
       OIDC_AUDIENCE: clinical-data-platform-api
       OIDC_JWKS_URL: http://keycloak:8080/realms/clinical/protocol/openid-connect/certs
       ENABLE_DEMO_ADMIN_TOKEN: "false"
+    ports: !override
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    depends_on:
+      keycloak:
+        condition: service_started
   worker:
-    environment: *identity-environment
+    environment: *identity-runtime-environment
 
 volumes:
   keycloak_data:

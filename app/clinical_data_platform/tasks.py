@@ -95,10 +95,18 @@ def dispatch_import(session: Session, job: ImportJob) -> ImportJob:
     if job.status != "pending" or job.task_id:
         return job
     if celery_app.conf.task_always_eager:
-        return process_import_job(session, job.id)
+        result = process_import_job(session, job.id)
+        # process_import_job commits and clears transaction-local RLS context;
+        # restore admin context so response serialization can read job.errors.
+        set_rls_context(session, None, "admin")
+        _ = result.errors
+        return result
 
     job_id = job.id
     session.commit()
+    # Commit clears transaction-local RLS context; restore admin context for
+    # the task-id update (or failure marker) and final response load.
+    set_rls_context(session, None, "admin")
     try:
         result = run_import.delay(str(job_id))
         service.repo.update(service.get(job_id), task_id=result.id)
@@ -106,4 +114,7 @@ def dispatch_import(session: Session, job: ImportJob) -> ImportJob:
         service.mark_failed(job_id, f"queue unavailable: {exc}")
         logger.exception("failed to enqueue import", extra={"import_job_id": str(job_id)})
     session.commit()
-    return service.get(job_id)
+    set_rls_context(session, None, "admin")
+    loaded = service.get(job_id)
+    _ = loaded.errors
+    return loaded
