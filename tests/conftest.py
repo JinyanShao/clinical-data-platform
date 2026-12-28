@@ -21,14 +21,13 @@ if not os.getenv("TEST_DATABASE_URL"):
 else:
     os.environ.pop("CELERY_TASK_ALWAYS_EAGER", None)
 
-# alembic/env.py gives DATABASE_URL precedence over the URL a caller sets with
-# config.set_main_option(). The unit fixtures rely on set_main_option to build a
-# per-test SQLite database, so an inherited DATABASE_URL would silently migrate
-# somewhere else and leave every fixture pointing at an empty file. Only the
-# integration suite, which declares TEST_DATABASE_URL, is allowed to keep it.
-if not os.getenv("TEST_DATABASE_URL"):
+# Alembic prefers environment URLs to the URL in its Config. Never let an
+# inherited owner connection redirect a test upgrade or downgrade elsewhere.
+os.environ.pop("MIGRATION_DATABASE_URL", None)
+if os.getenv("TEST_DATABASE_URL"):
+    os.environ["DATABASE_URL"] = os.environ["TEST_DATABASE_URL"]
+else:
     os.environ.pop("DATABASE_URL", None)
-    os.environ.pop("MIGRATION_DATABASE_URL", None)
 
 
 def pytest_addoption(parser) -> None:
